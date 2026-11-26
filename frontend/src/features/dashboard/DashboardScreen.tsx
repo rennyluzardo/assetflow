@@ -4,7 +4,15 @@ import { ESTADO_LABELS } from '@/constants/equipos'
 import type { EstadoEquipo } from '@/constants/equipos'
 import { cn } from '@/lib/cn'
 import { descargarBitacoraXlsx, useDashboard } from './api'
+import {
+  ESTADOS_POR_MODULO,
+  TIPOS_GESTION_POR_MODULO,
+  estadosParaModulo,
+  gestionLabel,
+  tiposGestionParaModulo,
+} from './catalogos'
 import { DashboardCard } from './components/DashboardCard'
+import { DesgloseGestionCard } from './components/DesgloseGestionCard'
 import { DistribucionEstadosChart } from './components/DistribucionEstadosChart'
 import { IngresosMensualesChart } from './components/IngresosMensualesChart'
 import { ProductividadAnalistaChart } from './components/ProductividadAnalistaChart'
@@ -14,7 +22,6 @@ import type {
   ModuloDashboard,
   PeriodoDashboard,
   SlaResumen,
-  TipoEquipoDashboard,
 } from './types'
 
 const PERIODOS: ReadonlyArray<{ value: PeriodoDashboard; label: string }> = [
@@ -26,15 +33,9 @@ const PERIODOS: ReadonlyArray<{ value: PeriodoDashboard; label: string }> = [
 
 const ESTACIONES: ReadonlyArray<{ value: ModuloDashboard | ''; label: string }> = [
   { value: '', label: 'Todas las estaciones' },
-  { value: 'EQUIPOS', label: 'Diagnóstico CPU' },
-  { value: 'SOPLADO', label: 'Soplado' },
-  { value: 'PORTATILES', label: 'Portátiles' },
-]
-
-const TIPOS_EQUIPO: ReadonlyArray<{ value: TipoEquipoDashboard | ''; label: string }> = [
-  { value: '', label: 'Todos los tipos' },
-  { value: 'CPU', label: 'CPU' },
-  { value: 'PORTATIL', label: 'Portátil' },
+  { value: 'equipos', label: 'Diagnóstico CPU' },
+  { value: 'soplado', label: 'Soplado' },
+  { value: 'portatiles', label: 'Portátiles' },
 ]
 
 const PERIODO_LABEL: Record<PeriodoDashboard, string> = {
@@ -103,7 +104,8 @@ export function DashboardScreen() {
   const { session, hasPermission } = useAuth()
   const [periodo, setPeriodo] = useState<PeriodoDashboard>('hoy')
   const [modulo, setModulo] = useState<ModuloDashboard | ''>('')
-  const [tipoEquipo, setTipoEquipo] = useState<TipoEquipoDashboard | ''>('')
+  const [estado, setEstado] = useState('')
+  const [tipoGestion, setTipoGestion] = useState('')
   const [fechaInicio, setFechaInicio] = useState('')
   const [fechaFin, setFechaFin] = useState('')
   const [exportando, setExportando] = useState(false)
@@ -113,13 +115,41 @@ export function DashboardScreen() {
   const params: DashboardParams = {
     periodo,
     ...(modulo ? { modulo } : {}),
-    ...(tipoEquipo ? { tipo_equipo: tipoEquipo } : {}),
+    ...(estado ? { estado } : {}),
+    ...(tipoGestion ? { tipo_gestion: tipoGestion } : {}),
     ...(fechasValidas ? { fecha_inicio: fechaInicio, fecha_fin: fechaFin } : {}),
   }
   const { data, isLoading, isError } = useDashboard(params)
 
   const esAdmin = session?.roles.includes('admin') ?? false
   const soloPropio = data?.solo_propio ?? (hasPermission('dashboard.ver_solo_propio') && !esAdmin)
+
+  const cambiarModulo = (nuevo: ModuloDashboard | '') => {
+    setModulo(nuevo)
+    // Cascada: limpia el estado/tipo de gestión si ya no aplica al nuevo módulo.
+    if (estado && nuevo && !ESTADOS_POR_MODULO[nuevo].includes(estado)) setEstado('')
+    if (tipoGestion && (!nuevo || !TIPOS_GESTION_POR_MODULO[nuevo].includes(tipoGestion))) {
+      setTipoGestion('')
+    }
+  }
+
+  const toggleEstado = (valor: string) => {
+    setEstado((prev) => (prev === valor ? '' : valor))
+  }
+
+  const hayFiltrosActivos =
+    modulo !== '' || estado !== '' || tipoGestion !== '' || fechaInicio !== '' || fechaFin !== ''
+
+  const limpiarFiltros = () => {
+    setModulo('')
+    setEstado('')
+    setTipoGestion('')
+    setFechaInicio('')
+    setFechaFin('')
+  }
+
+  const estadosDisponibles = estadosParaModulo(modulo, data?.catalogos)
+  const tiposDisponibles = tiposGestionParaModulo(modulo, data?.catalogos)
 
   const exportar = async () => {
     if (fechaInicio !== '' && fechaFin !== '' && fechaFin < fechaInicio) {
@@ -163,85 +193,106 @@ export function DashboardScreen() {
 
       <div className="sticky top-16 z-40 -mx-6 bg-slate-50/95 px-6 py-3 backdrop-blur-sm">
         <section className="mx-auto flex w-full max-w-7xl flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-surface p-3 shadow-sm">
-        <div className="flex rounded-md border border-line p-0.5">
-          {PERIODOS.map((p) => (
+          <div className="flex rounded-md border border-line p-0.5">
+            {PERIODOS.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                onClick={() => setPeriodo(p.value)}
+                className={cn(
+                  'rounded px-3 py-1.5 text-sm font-medium transition-colors',
+                  periodo === p.value ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900',
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            aria-label="Filtro de módulo"
+            value={modulo}
+            onChange={(event) => cambiarModulo(event.target.value as ModuloDashboard | '')}
+            className="rounded-md border border-line bg-surface px-3 py-2 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
+          >
+            {ESTACIONES.map((e) => (
+              <option key={e.value} value={e.value}>
+                {e.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtro de estado"
+            value={estado}
+            onChange={(event) => setEstado(event.target.value)}
+            className="rounded-md border border-line bg-surface px-3 py-2 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
+          >
+            <option value="">Todos los estados</option>
+            {estadosDisponibles.map((valor) => (
+              <option key={valor} value={valor}>
+                {ESTADO_LABELS[valor as EstadoEquipo] ?? valor}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtro de tipo de gestión o clasificación"
+            value={tipoGestion}
+            onChange={(event) => setTipoGestion(event.target.value)}
+            disabled={modulo === ''}
+            className="rounded-md border border-line bg-surface px-3 py-2 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <option value="">Todas las gestiones</option>
+            {tiposDisponibles.map((valor) => (
+              <option key={valor} value={valor}>
+                {gestionLabel(valor)}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="dashboard-fecha-inicio" className="text-sm text-slate-500">
+              Desde
+            </label>
+            <input
+              id="dashboard-fecha-inicio"
+              type="date"
+              value={fechaInicio}
+              onChange={(event) => setFechaInicio(event.target.value)}
+              className="rounded-md border border-line bg-surface px-2 py-1.5 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
+            />
+            <label htmlFor="dashboard-fecha-fin" className="text-sm text-slate-500">
+              Hasta
+            </label>
+            <input
+              id="dashboard-fecha-fin"
+              type="date"
+              value={fechaFin}
+              onChange={(event) => setFechaFin(event.target.value)}
+              className="rounded-md border border-line bg-surface px-2 py-1.5 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
+            />
+          </div>
+
+          <div className="ml-auto flex items-center gap-2">
+            {hayFiltrosActivos && (
+              <button
+                type="button"
+                onClick={limpiarFiltros}
+                className="rounded-md px-3 py-2 text-sm font-medium text-slate-500 transition-colors hover:text-slate-900"
+              >
+                Limpiar filtros
+              </button>
+            )}
             <button
-              key={p.value}
               type="button"
-              onClick={() => setPeriodo(p.value)}
-              className={cn(
-                'rounded px-3 py-1.5 text-sm font-medium transition-colors',
-                periodo === p.value ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900',
-              )}
+              disabled={exportando}
+              onClick={() => void exportar()}
+              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {p.label}
+              {exportando ? 'Exportando…' : 'Exportar Bitácora (.XLSX)'}
             </button>
-          ))}
-        </div>
-
-        <select
-          aria-label="Filtro de estación"
-          value={modulo}
-          onChange={(event) => setModulo(event.target.value as ModuloDashboard | '')}
-          className="rounded-md border border-line bg-surface px-3 py-2 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
-        >
-          {ESTACIONES.map((e) => (
-            <option key={e.value} value={e.value}>
-              {e.label}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filtro de tipo de equipo"
-          value={tipoEquipo}
-          onChange={(event) => setTipoEquipo(event.target.value as TipoEquipoDashboard | '')}
-          className="rounded-md border border-line bg-surface px-3 py-2 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
-        >
-          {TIPOS_EQUIPO.map((e) => (
-            <option key={e.value} value={e.value}>
-              {e.label}
-            </option>
-          ))}
-        </select>
-
-        <div className="flex items-center gap-2">
-          <label
-            htmlFor="dashboard-fecha-inicio"
-            className="text-sm text-slate-500"
-          >
-            Desde
-          </label>
-          <input
-            id="dashboard-fecha-inicio"
-            type="date"
-            value={fechaInicio}
-            onChange={(event) => setFechaInicio(event.target.value)}
-            className="rounded-md border border-line bg-surface px-2 py-1.5 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
-          />
-          <label
-            htmlFor="dashboard-fecha-fin"
-            className="text-sm text-slate-500"
-          >
-            Hasta
-          </label>
-          <input
-            id="dashboard-fecha-fin"
-            type="date"
-            value={fechaFin}
-            onChange={(event) => setFechaFin(event.target.value)}
-            className="rounded-md border border-line bg-surface px-2 py-1.5 text-sm text-slate-700 outline-none transition-colors focus:border-slate-400"
-          />
-        </div>
-
-        <button
-          type="button"
-          disabled={exportando}
-          onClick={() => void exportar()}
-          className="ml-auto rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {exportando ? 'Exportando…' : 'Exportar Bitácora (.XLSX)'}
-        </button>
+          </div>
         </section>
       </div>
 
@@ -320,11 +371,18 @@ export function DashboardScreen() {
             <DistribucionEstadosChart
               data={data.conteo_por_estado.map((item) => ({
                 name: ESTADO_LABELS[item.estado as EstadoEquipo] ?? item.estado,
+                estado: item.estado,
                 value: item.total,
               }))}
+              estadoSeleccionado={estado || null}
+              onToggleEstado={toggleEstado}
             />
 
             <ProductividadEstacionChart estaciones={data.productividad.por_estacion} />
+          </section>
+
+          <section className="mx-auto w-full max-w-7xl">
+            <DesgloseGestionCard datos={data.desglose_por_gestion} />
           </section>
 
           <section className="mx-auto w-full max-w-7xl">

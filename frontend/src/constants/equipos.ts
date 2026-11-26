@@ -23,6 +23,9 @@ export type EstadoEquipo = (typeof ESTADOS)[number]
 export const TIPOS_GESTION = ['NOVEDAD', 'DIAGNOSTICO', 'INTERVENCION', 'BAJA'] as const
 export type TipoGestion = (typeof TIPOS_GESTION)[number]
 
+export const CLASIFICACIONES = ['FUNCIONAL', 'NOVEDAD', 'GARANTIA', 'BAJA', 'INTERVENCION'] as const
+export type Clasificacion = (typeof CLASIFICACIONES)[number]
+
 export const UBICACION_LABELS: Record<UbicacionDestino, string> = {
   DBAN: 'Dban',
   ALMACEN: 'Almacén',
@@ -55,6 +58,14 @@ export const TIPO_GESTION_LABELS: Record<TipoGestion, string> = {
   DIAGNOSTICO: 'Diagnóstico',
   INTERVENCION: 'Intervención',
   BAJA: 'Baja',
+}
+
+export const CLASIFICACION_LABELS: Record<Clasificacion, string> = {
+  FUNCIONAL: 'Funcional',
+  NOVEDAD: 'Novedad',
+  GARANTIA: 'Garantía',
+  BAJA: 'Baja',
+  INTERVENCION: 'Intervención',
 }
 
 /** Estados terminales: cierran el inventario (intervenido = 1). */

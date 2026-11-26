@@ -1,14 +1,18 @@
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
+import { cn } from '@/lib/cn'
 import { DashboardCard } from './DashboardCard'
 
 export interface EstadoData {
   name: string
+  estado: string
   value: number
   color?: string
 }
 
 interface Props {
   data: EstadoData[]
+  estadoSeleccionado?: string | null
+  onToggleEstado?: (estado: string) => void
 }
 
 /**
@@ -41,9 +45,14 @@ function ordenarPorEstado(a: EstadoData, b: EstadoData): number {
 /**
  * Gráfico de dona del KPI «Distribución por estado». El total vive al centro y
  * la leyenda expone nombre + cantidad, de modo que ningún valor depende solo
- * del color o del tooltip.
+ * del color o del tooltip. Hacer clic en una porción o en su leyenda activa o
+ * desactiva el filtro de estado correspondiente.
  */
-export function DistribucionEstadosChart({ data }: Props) {
+export function DistribucionEstadosChart({
+  data,
+  estadoSeleccionado,
+  onToggleEstado,
+}: Props) {
   const chartData = data
     .filter((item) => item.value > 0)
     .map((item) => ({
@@ -53,6 +62,8 @@ export function DistribucionEstadosChart({ data }: Props) {
     .sort(ordenarPorEstado)
 
   const total = chartData.reduce((suma, item) => suma + item.value, 0)
+  const hayFiltro = estadoSeleccionado != null
+  const clickeable = onToggleEstado !== undefined
 
   if (chartData.length === 0) {
     return (
@@ -90,9 +101,19 @@ export function DistribucionEstadosChart({ data }: Props) {
               paddingAngle={2}
               stroke="#ffffff"
               strokeWidth={2}
+              className={clickeable ? 'cursor-pointer' : undefined}
+              onClick={(entry) => {
+                if (!onToggleEstado) return
+                const estadoValue = entry.payload?.estado
+                if (estadoValue) onToggleEstado(estadoValue)
+              }}
             >
               {chartData.map((entry) => (
-                <Cell fill={entry.color} key={entry.name} />
+                <Cell
+                  fill={entry.color}
+                  fillOpacity={hayFiltro && entry.estado !== estadoSeleccionado ? 0.35 : 1}
+                  key={entry.estado}
+                />
               ))}
             </Pie>
             <Tooltip
@@ -127,20 +148,35 @@ export function DistribucionEstadosChart({ data }: Props) {
 
       <ul
         aria-label="Leyenda de la distribución por estado"
-        className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2"
+        className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2"
       >
-        {chartData.map((item) => (
-          <li key={item.name} className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex min-w-0 items-center gap-2">
-              <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ backgroundColor: item.color }}
-              />
-              <span className="truncate text-slate-600">{item.name}</span>
-            </span>
-            <span className="font-mono text-slate-900">{item.value}</span>
-          </li>
-        ))}
+        {chartData.map((item) => {
+          const seleccionado = estadoSeleccionado === item.estado
+          return (
+            <li key={item.estado}>
+              <button
+                type="button"
+                disabled={!clickeable}
+                aria-pressed={seleccionado}
+                onClick={() => onToggleEstado?.(item.estado)}
+                className={cn(
+                  'flex w-full items-center justify-between gap-2 rounded-md px-1 py-0.5 text-left text-xs transition-colors',
+                  clickeable && 'cursor-pointer hover:bg-slate-50',
+                  hayFiltro && !seleccionado && 'opacity-50',
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: item.color }}
+                  />
+                  <span className="truncate text-slate-600">{item.name}</span>
+                </span>
+                <span className="font-mono text-slate-900">{item.value}</span>
+              </button>
+            </li>
+          )
+        })}
       </ul>
     </DashboardCard>
   )

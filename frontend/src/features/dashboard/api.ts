@@ -20,6 +20,7 @@ export async function descargarBitacoraXlsx(params: DashboardParams): Promise<vo
   if (params.modulo) query.set('modulo', params.modulo)
   if (params.tipo_equipo) query.set('tipo_equipo', params.tipo_equipo)
   if (params.estado) query.set('estado', params.estado)
+  if (params.tipo_gestion) query.set('tipo_gestion', params.tipo_gestion)
   if (params.fecha_inicio) query.set('fecha_inicio', params.fecha_inicio)
   if (params.fecha_fin) query.set('fecha_fin', params.fecha_fin)
   const qs = query.toString()

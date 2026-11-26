@@ -25,9 +25,9 @@ interface EstacionChartRow {
 
 /** Tonos que ya usa la dona de estados, para que ambos gráficos armonicen. */
 const COLORES_ESTACION: Record<string, string> = {
-  EQUIPOS: '#0ea5e9', // sky-500
-  SOPLADO: '#10b981', // emerald-500
-  PORTATILES: '#6366f1', // indigo-500
+  equipos: '#0ea5e9', // sky-500
+  soplado: '#10b981', // emerald-500
+  portatiles: '#6366f1', // indigo-500
 }
 
 const COLOR_FALLBACK = '#94a3b8' // slate-400

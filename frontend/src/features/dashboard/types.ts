@@ -1,5 +1,5 @@
 export type PeriodoDashboard = 'hoy' | 'semana' | 'mes' | 'anio'
-export type ModuloDashboard = 'EQUIPOS' | 'SOPLADO' | 'PORTATILES'
+export type ModuloDashboard = 'equipos' | 'soplado' | 'portatiles'
 export type TipoEquipoDashboard = 'CPU' | 'PORTATIL'
 
 export interface DashboardKpis {
@@ -12,6 +12,20 @@ export interface DashboardKpis {
 export interface ConteoEstado {
   estado: string
   total: number
+}
+
+export interface DesgloseGestion {
+  tipo: string
+  label: string
+  total: number
+}
+
+/** Catálogos de filtros derivados del esquema real (espejo del backend). */
+export interface DashboardCatalogos {
+  modulos: ModuloDashboard[]
+  estados: string[]
+  estados_por_modulo: Record<ModuloDashboard, string[]>
+  tipos_gestion_por_modulo: Record<ModuloDashboard, string[]>
 }
 
 /** Resumen de cumplimiento del SLA (fecha_cargue -> fecha_intervencion <= 4 días). */
@@ -54,8 +68,10 @@ export interface DashboardResponse {
   meta_diaria: number
   sla_dias: number
   solo_propio: boolean
+  catalogos: DashboardCatalogos
   kpis: DashboardKpis
   conteo_por_estado: ConteoEstado[]
+  desglose_por_gestion: DesgloseGestion[]
   productividad: {
     global: ProductividadGlobal
     por_analista: ProductividadAnalista[]
@@ -69,6 +85,7 @@ export interface DashboardParams {
   modulo?: ModuloDashboard
   tipo_equipo?: TipoEquipoDashboard
   estado?: string
+  tipo_gestion?: string
   fecha_inicio?: string
   fecha_fin?: string
 }

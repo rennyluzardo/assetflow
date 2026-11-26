@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Equipo;
 use App\Models\GarantiaPortatil;
 use App\Models\InventarioGeneral;
 use App\Models\User;
@@ -18,6 +19,62 @@ beforeEach(function () {
 
     app(PermissionRegistrar::class)->forgetCachedPermissions();
 });
+
+/** Crea un CPU intervenido en `equipos` con su detalle en la tabla `equipos`. */
+function crearDashboardCpu(User $analista, string $estado, string $tipoGestion, array $overrides = []): InventarioGeneral
+{
+    $inv = InventarioGeneral::factory()->create(array_merge([
+        'descripcion' => 'CPU',
+        'analista_intervencion' => $analista->id,
+        'modulo_intervencion' => 'equipos',
+        'estado_actual' => $estado,
+        'intervenido' => in_array($estado, ['COMPLETADO', 'INTERVENIDO', 'REPOTENCIADO', 'BAJA_NO_SIRVE'], true),
+        'fecha_intervencion' => now(),
+    ], $overrides));
+
+    Equipo::create([
+        'inventario_general_id' => $inv->id,
+        'placa_id' => $inv->placa_id,
+        'serial' => $inv->serial,
+        'descripcion' => 'CPU',
+        'num_traslado' => $inv->num_traslado,
+        'tipo_gestion' => $tipoGestion,
+        'ubicacion_destino' => 'ALMACEN',
+        'estado' => $estado,
+        'analista_id' => $analista->id,
+    ]);
+
+    return $inv;
+}
+
+/** Crea un portátil intervenido en `garantia_portatil` con su detalle. */
+function crearDashboardPortatil(User $analista, string $estado, string $clasificacion, array $overrides = []): InventarioGeneral
+{
+    $inv = InventarioGeneral::factory()->create(array_merge([
+        'descripcion' => 'PORTATIL',
+        'analista_intervencion' => $analista->id,
+        'modulo_intervencion' => 'portatiles',
+        'estado_actual' => $estado,
+        'intervenido' => in_array($estado, ['COMPLETADO', 'INTERVENIDO', 'REPOTENCIADO', 'BAJA_NO_SIRVE'], true),
+        'fecha_intervencion' => now(),
+    ], $overrides));
+
+    GarantiaPortatil::create([
+        'inventario_general_id' => $inv->id,
+        'placa_id' => $inv->placa_id,
+        'serial' => $inv->serial,
+        'marca' => $inv->marca,
+        'referencia' => $inv->referencia,
+        'num_traslado' => $inv->num_traslado,
+        'clasificacion' => $clasificacion,
+        'test_lenovo' => true,
+        'ubicacion_destino' => 'ALMACEN',
+        'estado' => $estado,
+        'analista_id' => $analista->id,
+    ]);
+
+    return $inv;
+}
 
 it('muestra métricas globales del taller para admin', function () {
     $admin = User::factory()->create(['name' => 'Administrador']);
@@ -336,4 +393,104 @@ it('filtra las métricas por tipo de equipo (CPU / PORTATIL)', function () {
         ->toBe(1);
     expect($this->getJson('/api/dashboard?periodo=anio&tipo_equipo=CPU')->json('data.kpis.intervenciones_periodo'))
         ->toBe(1);
+});
+
+it('filtra portátiles por clasificación FUNCIONAL sin mezclar NOVEDAD', function () {
+    $admin = User::factory()->create(['name' => 'Administrador']);
+    $admin->assignRole('admin');
+    $admin->givePermissionTo('dashboard.ver_solo_propio');
+
+    crearDashboardPortatil($admin, 'COMPLETADO', 'FUNCIONAL');
+    crearDashboardPortatil($admin, 'COMPLETADO', 'NOVEDAD');
+
+    Sanctum::actingAs($admin);
+
+    expect($this->getJson('/api/dashboard?periodo=anio&modulo=portatiles')->json('data.kpis.total_inventario'))
+        ->toBe(2);
+
+    $respuesta = $this->getJson('/api/dashboard?periodo=anio&modulo=portatiles&tipo_gestion=FUNCIONAL')->assertOk();
+
+    expect($respuesta->json('data.kpis.total_inventario'))->toBe(1);
+    expect($respuesta->json('data.kpis.intervenciones_periodo'))->toBe(1);
+
+    $gestiones = collect($respuesta->json('data.desglose_por_gestion'))->pluck('tipo')->all();
+    expect($gestiones)->toContain('FUNCIONAL');
+    expect($gestiones)->not->toContain('NOVEDAD');
+});
+
+it('filtra portátiles por estado Intervenido y Repotenciado', function () {
+    $admin = User::factory()->create(['name' => 'Administrador']);
+    $admin->assignRole('admin');
+    $admin->givePermissionTo('dashboard.ver_solo_propio');
+
+    crearDashboardPortatil($admin, 'INTERVENIDO', 'INTERVENCION');
+    crearDashboardPortatil($admin, 'REPOTENCIADO', 'INTERVENCION');
+    crearDashboardPortatil($admin, 'COMPLETADO', 'FUNCIONAL');
+
+    Sanctum::actingAs($admin);
+
+    expect($this->getJson('/api/dashboard?periodo=anio&modulo=portatiles&estado=INTERVENIDO')->json('data.kpis.total_inventario'))
+        ->toBe(1);
+    expect($this->getJson('/api/dashboard?periodo=anio&modulo=portatiles&estado=REPOTENCIADO')->json('data.kpis.total_inventario'))
+        ->toBe(1);
+});
+
+it('filtra CPUs por estado Por soplar y tipo de gestión Diagnóstico', function () {
+    $admin = User::factory()->create(['name' => 'Administrador']);
+    $admin->assignRole('admin');
+    $admin->givePermissionTo('dashboard.ver_solo_propio');
+
+    crearDashboardCpu($admin, 'POR_SOPLAR', 'DIAGNOSTICO');
+    crearDashboardCpu($admin, 'POR_SOPLAR', 'NOVEDAD');
+    crearDashboardCpu($admin, 'COMPLETADO', 'DIAGNOSTICO');
+
+    Sanctum::actingAs($admin);
+
+    expect($this->getJson('/api/dashboard?periodo=anio&modulo=equipos&estado=POR_SOPLAR')->json('data.kpis.total_inventario'))
+        ->toBe(2);
+    expect($this->getJson('/api/dashboard?periodo=anio&modulo=equipos&estado=POR_SOPLAR&tipo_gestion=DIAGNOSTICO')->json('data.kpis.total_inventario'))
+        ->toBe(1);
+});
+
+it('exporta la bitácora con los mismos filtros cruzados que la pantalla', function () {
+    $admin = User::factory()->create(['name' => 'Administrador']);
+    $admin->assignRole('admin');
+    $admin->givePermissionTo('dashboard.ver_solo_propio');
+
+    $portatil = crearDashboardPortatil($admin, 'COMPLETADO', 'FUNCIONAL');
+    crearDashboardPortatil($admin, 'COMPLETADO', 'NOVEDAD');
+    $cpu = crearDashboardCpu($admin, 'COMPLETADO', 'DIAGNOSTICO');
+
+    Sanctum::actingAs($admin);
+
+    $respuesta = $this->get('/api/dashboard/exportar?periodo=anio&modulo=portatiles&tipo_gestion=FUNCIONAL')->assertOk();
+
+    $hoja = IOFactory::load($respuesta->getFile()->getPathname())->getActiveSheet();
+    $filas = $hoja->rangeToArray('A2:L'.$hoja->getHighestRow());
+    $placas = array_map(fn (array $fila) => $fila[2] ?? '', $filas);
+
+    expect($placas)->toBe([$portatil->placa_id]);
+    expect($placas)->not->toContain($cpu->placa_id);
+});
+
+it('respeta dashboard.ver_solo_propio con filtros cruzados activos', function () {
+    $a = User::factory()->create(['name' => 'Analista A']);
+    $a->givePermissionTo('dashboard.ver_solo_propio');
+
+    $b = User::factory()->create(['name' => 'Analista B']);
+
+    crearDashboardPortatil($a, 'COMPLETADO', 'FUNCIONAL');
+    crearDashboardCpu($a, 'COMPLETADO', 'DIAGNOSTICO');
+    crearDashboardPortatil($b, 'COMPLETADO', 'FUNCIONAL');
+    crearDashboardCpu($b, 'COMPLETADO', 'DIAGNOSTICO');
+
+    Sanctum::actingAs($a);
+
+    $respuesta = $this->getJson('/api/dashboard?periodo=anio&modulo=portatiles&tipo_gestion=FUNCIONAL')->assertOk();
+
+    expect($respuesta->json('data.solo_propio'))->toBeTrue();
+    expect($respuesta->json('data.kpis.total_inventario'))->toBe(1);
+
+    $analistas = collect($respuesta->json('data.productividad.por_analista'))->pluck('analista_id')->all();
+    expect($analistas)->toBe([$a->id]);
 });

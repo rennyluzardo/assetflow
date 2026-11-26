@@ -2,8 +2,10 @@
 
 namespace App\Services\Dashboard;
 
+use App\Enums\ClasificacionPortatilEnum;
 use App\Enums\EstadoEquipoEnum;
 use App\Enums\ModuloIntervencionEnum;
+use App\Enums\TipoGestionEnum;
 use App\Http\Requests\Dashboard\DashboardRequest;
 use App\Models\Equipo;
 use App\Models\GarantiaPortatil;
@@ -65,6 +67,7 @@ final class DashboardService
             'meta_diaria' => self::META_DIARIA,
             'sla_dias' => self::SLA_DIAS,
             'solo_propio' => $this->esSoloPropio($user),
+            'catalogos' => $this->catalogos(),
             'kpis' => [
                 'total_inventario' => (clone $base)->count(),
                 'cerrados' => (clone $base)->where('intervenido', true)->count(),
@@ -72,6 +75,7 @@ final class DashboardService
                 'intervenciones_periodo' => (clone $intervenciones)->count(),
             ],
             'conteo_por_estado' => $this->conteoPorEstado($base),
+            'desglose_por_gestion' => $this->desglosePorGestion($base),
             'productividad' => [
                 'global' => $this->productividadGlobal($intervenciones, $dias),
                 'por_analista' => $this->productividadPorAnalista($intervenciones, $dias),
@@ -129,6 +133,10 @@ final class DashboardService
             $query->where('analista_intervencion', $user->id);
         }
 
+        if ($modulo = $request->validated('modulo')) {
+            $query->where('modulo_intervencion', strtolower($modulo));
+        }
+
         if ($estado = $request->validated('estado')) {
             $query->where('estado_actual', $estado);
         }
@@ -137,7 +145,54 @@ final class DashboardService
             $query->whereRaw('LOWER(descripcion) = ?', [strtolower($tipo)]);
         }
 
+        $this->aplicarFiltroTipoGestion($query, $request);
+
         return $query;
+    }
+
+    /**
+     * Filtra por tipo de gestión / clasificación sobre la tabla de detalle que
+     * corresponda al módulo activo: `garantia_portatil.clasificacion` para
+     * portátiles y `equipos.tipo_gestion` para CPUs (incluido el soplado, que
+     * deriva de un CPU). Sin módulo seleccionado combina ambas tablas con OR.
+     */
+    private function aplicarFiltroTipoGestion(Builder $query, DashboardRequest $request): void
+    {
+        $tipo = $request->validated('tipo_gestion');
+        if (! $tipo) {
+            return;
+        }
+
+        $modulo = $request->validated('modulo');
+        $filtraPortatiles = $modulo === null || $modulo === ModuloIntervencionEnum::PORTATILES->value;
+        $filtraCpus = $modulo === null || in_array(
+            $modulo,
+            [ModuloIntervencionEnum::EQUIPOS->value, ModuloIntervencionEnum::SOPLADO->value],
+            true,
+        );
+
+        $query->where(function (Builder $sub) use ($tipo, $filtraPortatiles, $filtraCpus): void {
+            if ($filtraPortatiles) {
+                $sub->whereHas(
+                    'garantiasPortatil',
+                    fn (Builder $q) => $q->whereRaw('UPPER(clasificacion) = ?', [$tipo]),
+                );
+            }
+
+            if ($filtraCpus) {
+                if ($filtraPortatiles) {
+                    $sub->orWhereHas(
+                        'equipos',
+                        fn (Builder $q) => $q->whereRaw('UPPER(tipo_gestion) = ?', [$tipo]),
+                    );
+                } else {
+                    $sub->whereHas(
+                        'equipos',
+                        fn (Builder $q) => $q->whereRaw('UPPER(tipo_gestion) = ?', [$tipo]),
+                    );
+                }
+            }
+        });
     }
 
     private function intervencionesQuery(
@@ -146,16 +201,9 @@ final class DashboardService
         Carbon $inicio,
         Carbon $fin,
     ): Builder {
-        $query = $this->baseQuery($user, $request);
-
-        $query->whereNotNull('fecha_intervencion');
-        $query->whereBetween('fecha_intervencion', [$inicio, $fin]);
-
-        if ($modulo = $request->validated('modulo')) {
-            $query->where('modulo_intervencion', strtolower($modulo));
-        }
-
-        return $query;
+        return $this->baseQuery($user, $request)
+            ->whereNotNull('fecha_intervencion')
+            ->whereBetween('fecha_intervencion', [$inicio, $fin]);
     }
 
     private function esSoloPropio(User $user): bool
@@ -215,6 +263,119 @@ final class DashboardService
             ])
             ->values()
             ->all();
+    }
+
+    /**
+     * Desglose del inventario filtrado por tipo de gestión (CPUs/soplado) y por
+     * clasificación (portátiles), unificando ambas dimensiones en una sola lista
+     * ordenada por cantidad descendente.
+     *
+     * @return list<array{tipo: string, label: string, total: int}>
+     */
+    private function desglosePorGestion(Builder $base): array
+    {
+        $ids = (clone $base)->pluck('id')->all();
+
+        $agregado = [];
+
+        foreach (Equipo::whereIn('inventario_general_id', $ids)->pluck('tipo_gestion') as $tipo) {
+            $clave = $this->valorGestion($tipo);
+            if ($clave === '') {
+                continue;
+            }
+
+            $agregado[$clave] = ($agregado[$clave] ?? 0) + 1;
+        }
+
+        foreach (GarantiaPortatil::whereIn('inventario_general_id', $ids)->pluck('clasificacion') as $tipo) {
+            $clave = $this->valorGestion($tipo);
+            if ($clave === '') {
+                continue;
+            }
+
+            $agregado[$clave] = ($agregado[$clave] ?? 0) + 1;
+        }
+
+        $resultado = [];
+
+        foreach ($agregado as $tipo => $total) {
+            $resultado[] = [
+                'tipo' => $tipo,
+                'label' => $this->labelGestion($tipo),
+                'total' => $total,
+            ];
+        }
+
+        usort(
+            $resultado,
+            fn (array $a, array $b) => $b['total'] <=> $a['total'] ?: strcmp($a['tipo'], $b['tipo']),
+        );
+
+        return $resultado;
+    }
+
+    /**
+     * Normaliza el valor de una columna de gestión/clasificación, que puede
+     * llegar como enum (si `pluck` aplicó el cast) o como string crudo.
+     */
+    private function valorGestion(mixed $valor): string
+    {
+        if ($valor instanceof \BackedEnum) {
+            return $valor->value;
+        }
+
+        return $valor === null ? '' : (string) $valor;
+    }
+
+    /**
+     * Catálogos de filtros (independientes del corte activo) para que el
+     * frontend derive las opciones del esquema real sin strings desincronizados.
+     *
+     * @return array<string, mixed>
+     */
+    private function catalogos(): array
+    {
+        $estadosCpu = [
+            EstadoEquipoEnum::POR_SOPLAR,
+            EstadoEquipoEnum::PENDIENTE_GARANTIA,
+            EstadoEquipoEnum::POR_REACONDICIONAR,
+            EstadoEquipoEnum::COMPLETADO,
+            EstadoEquipoEnum::INTERVENIDO,
+            EstadoEquipoEnum::BAJA_NO_SIRVE,
+        ];
+
+        $estadosPortatil = [
+            EstadoEquipoEnum::PENDIENTE_GARANTIA,
+            EstadoEquipoEnum::POR_REACONDICIONAR,
+            EstadoEquipoEnum::COMPLETADO,
+            EstadoEquipoEnum::INTERVENIDO,
+            EstadoEquipoEnum::REPOTENCIADO,
+            EstadoEquipoEnum::BAJA_NO_SIRVE,
+        ];
+
+        $valores = fn (array $casos) => array_map(fn ($caso) => $caso->value, $casos);
+
+        return [
+            'modulos' => $valores(ModuloIntervencionEnum::cases()),
+            'estados' => $valores(EstadoEquipoEnum::cases()),
+            'estados_por_modulo' => [
+                ModuloIntervencionEnum::EQUIPOS->value => $valores($estadosCpu),
+                ModuloIntervencionEnum::SOPLADO->value => $valores($estadosCpu),
+                ModuloIntervencionEnum::PORTATILES->value => $valores($estadosPortatil),
+            ],
+            'tipos_gestion_por_modulo' => [
+                ModuloIntervencionEnum::EQUIPOS->value => $valores(TipoGestionEnum::cases()),
+                ModuloIntervencionEnum::SOPLADO->value => $valores(TipoGestionEnum::cases()),
+                ModuloIntervencionEnum::PORTATILES->value => $valores(ClasificacionPortatilEnum::cases()),
+            ],
+        ];
+    }
+
+    private function labelGestion(string $tipo): string
+    {
+        return TipoGestionEnum::tryFrom($tipo)?->label()
+            ?? ClasificacionPortatilEnum::tryFrom($tipo)?->label()
+            ?? $tipo;
     }
 
     /**
