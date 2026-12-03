@@ -14,6 +14,13 @@ export interface ConteoEstado {
   total: number
 }
 
+/** Punto mensual de la serie «Total ingresados por mes» (Ene→Dic, siempre 12). */
+export interface IngresoMensual {
+  mes: number
+  label: string
+  total: number
+}
+
 export interface DesgloseGestion {
   tipo: string
   label: string
@@ -70,6 +77,7 @@ export interface DashboardResponse {
   solo_propio: boolean
   catalogos: DashboardCatalogos
   kpis: DashboardKpis
+  ingresos_por_mes: IngresoMensual[]
   conteo_por_estado: ConteoEstado[]
   desglose_por_gestion: DesgloseGestion[]
   productividad: {

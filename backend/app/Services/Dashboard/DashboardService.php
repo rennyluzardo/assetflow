@@ -10,6 +10,7 @@ use App\Http\Requests\Dashboard\DashboardRequest;
 use App\Models\Equipo;
 use App\Models\GarantiaPortatil;
 use App\Models\InventarioGeneral;
+use App\Models\TrasladoEquipo;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
@@ -48,6 +49,12 @@ final class DashboardService
         EstadoEquipoEnum::POR_REACONDICIONAR,
     ];
 
+    /** Etiquetas cortas de los 12 meses para la serie `ingresos_por_mes`. */
+    private const MESES = [
+        1 => 'Ene', 2 => 'Feb', 3 => 'Mar', 4 => 'Abr', 5 => 'May', 6 => 'Jun',
+        7 => 'Jul', 8 => 'Ago', 9 => 'Sep', 10 => 'Oct', 11 => 'Nov', 12 => 'Dic',
+    ];
+
     /**
      * @return array<string, mixed>
      */
@@ -74,6 +81,7 @@ final class DashboardService
                 'en_transito' => (clone $base)->whereIn('estado_actual', $this->estadosEnTransito())->count(),
                 'intervenciones_periodo' => (clone $intervenciones)->count(),
             ],
+            'ingresos_por_mes' => $this->ingresosPorMes($base, $this->anioKpi($request)),
             'conteo_por_estado' => $this->conteoPorEstado($base),
             'desglose_por_gestion' => $this->desglosePorGestion($base),
             'productividad' => [
@@ -204,6 +212,105 @@ final class DashboardService
         return $this->baseQuery($user, $request)
             ->whereNotNull('fecha_intervencion')
             ->whereBetween('fecha_intervencion', [$inicio, $fin]);
+    }
+
+    /**
+     * Año de la serie `ingresos_por_mes`: el año en curso salvo que el usuario
+     * acote un rango explícito de fechas, en cuyo caso se toma el año de inicio
+     * de dicho rango. El selector rápido `periodo` no altera la serie: el KPI
+     * representa el acumulado de los 12 meses del año, de modo que al estar en
+     * `Hoy` sigue mostrando el acumulado real del año completo.
+     */
+    private function anioKpi(DashboardRequest $request): int
+    {
+        $inicio = $request->fechaInicio();
+        $fin = $request->fechaFin();
+
+        if ($inicio !== null && $fin !== null) {
+            return $inicio->year;
+        }
+
+        return now()->year;
+    }
+
+    /**
+     * Serie completa de 12 meses (Ene→Dic) con el total de activos formalmente
+     * recibidos en el taller durante el año indicado. Aplica la misma regla de
+     * recepción que `InventarioGeneral::scopeRecibidos()` (`num_traslado` sellado
+     * y sin traslados ABIERTO/EN_TRANSITO), por lo que los equipos que solo
+     * figuran en un traslado abierto o en tránsito no se contabilizan.
+     *
+     * La fecha de ingreso se toma de la recepción más temprana registrada en
+     * `traslado_equipos.recibido_at` (evitando duplicar un activo con múltiples
+     * traslados internos) y cae a `inventario_general.created_at` para los
+     * registros creados sin historial en `traslado_equipos`. La agrupación por
+     * mes se resuelve en PHP a partir de los timestamps ya filtrados por año, por
+     * lo que es compatible con PostgreSQL y SQLite sin funciones SQL de un solo
+     * motor.
+     *
+     * @return list<array{mes: int, label: string, total: int}>
+     */
+    private function ingresosPorMes(Builder $base, int $anio): array
+    {
+        $recibidos = (clone $base)->recibidos()->get(['id', 'created_at']);
+
+        $minRecibido = $this->fechasIngreso($recibidos->pluck('id')->all());
+
+        $totales = array_fill(1, 12, 0);
+
+        foreach ($recibidos as $fila) {
+            $fecha = $minRecibido[$fila->id] ?? $fila->created_at;
+
+            if ($fecha === null || $fecha->year !== $anio) {
+                continue;
+            }
+
+            $totales[$fecha->month]++;
+        }
+
+        $serie = [];
+
+        foreach (self::MESES as $mes => $label) {
+            $serie[] = ['mes' => $mes, 'label' => $label, 'total' => $totales[$mes]];
+        }
+
+        return $serie;
+    }
+
+    /**
+     * Recepción más temprana por activo según el historial de `traslado_equipos`
+     * (solo pivotes ya verificados). Se resuelve en PHP (no con MIN() SQL) para
+     * mantener el mismo comportamiento en SQLite y PostgreSQL y aprovechar el
+     * cast `datetime` del modelo.
+     *
+     * @param  list<int>  $ids
+     * @return array<int, Carbon>
+     */
+    private function fechasIngreso(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        $min = [];
+
+        foreach (TrasladoEquipo::whereIn('inventario_id', $ids)
+            ->whereNotNull('recibido_at')
+            ->get(['inventario_id', 'recibido_at']) as $pivote) {
+            $fecha = $pivote->recibido_at;
+
+            if ($fecha === null) {
+                continue;
+            }
+
+            $clave = (int) $pivote->inventario_id;
+
+            if (! isset($min[$clave]) || $fecha->lt($min[$clave])) {
+                $min[$clave] = $fecha;
+            }
+        }
+
+        return $min;
     }
 
     private function esSoloPropio(User $user): bool

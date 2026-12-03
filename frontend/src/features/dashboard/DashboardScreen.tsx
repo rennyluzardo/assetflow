@@ -335,7 +335,7 @@ export function DashboardScreen() {
           </section>
 
           <section className="mx-auto w-full max-w-7xl">
-            <IngresosMensualesChart />
+            <IngresosMensualesChart data={data.ingresos_por_mes} />
           </section>
 
           <DashboardCard className="mx-auto w-full max-w-7xl p-5">

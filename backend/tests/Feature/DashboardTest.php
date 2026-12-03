@@ -1,10 +1,14 @@
 <?php
 
+use App\Enums\TrasladoEstadoEnum;
 use App\Models\Equipo;
 use App\Models\GarantiaPortatil;
 use App\Models\InventarioGeneral;
+use App\Models\Traslado;
+use App\Models\TrasladoEquipo;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Laravel\Sanctum\Sanctum;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Spatie\Permission\Models\Permission;
@@ -71,6 +75,65 @@ function crearDashboardPortatil(User $analista, string $estado, string $clasific
         'ubicacion_destino' => 'ALMACEN',
         'estado' => $estado,
         'analista_id' => $analista->id,
+    ]);
+
+    return $inv;
+}
+
+/**
+ * Crea un activo formalmente recibido en el taller: traslado RECIBIDO con su
+ * pivote `traslado_equipos` verificado en la fecha indicada, y su fila de
+ * inventario con el `num_traslado` sellado.
+ */
+function crearIngresoRecibido(User $analista, Carbon $recibidoEn): InventarioGeneral
+{
+    $traslado = Traslado::create([
+        'codigo' => 'TR-ING-'.uniqid(),
+        'zona_origen' => 'BOGOTA',
+        'ubicacion_origen' => 'ALMACEN',
+        'zona_destino' => 'BOGOTA',
+        'ubicacion_destino' => 'SALA_DE_GARANTIA',
+        'estado' => TrasladoEstadoEnum::RECIBIDO,
+        'recibido_at' => $recibidoEn,
+    ]);
+
+    $inv = InventarioGeneral::factory()->create([
+        'num_traslado' => $traslado->codigo,
+        'analista_intervencion' => $analista->id,
+    ]);
+
+    TrasladoEquipo::create([
+        'traslado_id' => $traslado->id,
+        'inventario_id' => $inv->id,
+        'placa_id' => $inv->placa_id,
+        'recibido' => true,
+        'recibido_at' => $recibidoEn,
+    ]);
+
+    return $inv;
+}
+
+/** Crea un activo que aún viaja en un traslado ABIERTO (sin recibir). */
+function crearIngresoAbierto(User $analista): InventarioGeneral
+{
+    $traslado = Traslado::create([
+        'codigo' => 'TR-ING-'.uniqid(),
+        'zona_destino' => 'BOGOTA',
+        'ubicacion_destino' => 'SALA_DE_GARANTIA',
+        'estado' => TrasladoEstadoEnum::ABIERTO,
+    ]);
+
+    $inv = InventarioGeneral::factory()->create([
+        'num_traslado' => $traslado->codigo,
+        'analista_intervencion' => $analista->id,
+    ]);
+
+    TrasladoEquipo::create([
+        'traslado_id' => $traslado->id,
+        'inventario_id' => $inv->id,
+        'placa_id' => $inv->placa_id,
+        'recibido' => false,
+        'recibido_at' => null,
     ]);
 
     return $inv;
@@ -493,4 +556,49 @@ it('respeta dashboard.ver_solo_propio con filtros cruzados activos', function ()
 
     $analistas = collect($respuesta->json('data.productividad.por_analista'))->pluck('analista_id')->all();
     expect($analistas)->toBe([$a->id]);
+});
+
+it('expone ingresos_por_mes con los 12 meses y solo cuenta activos formalmente recibidos', function () {
+    $admin = User::factory()->create(['name' => 'Administrador']);
+    $admin->assignRole('admin');
+    $admin->givePermissionTo('dashboard.ver_solo_propio');
+
+    $anio = now()->year;
+
+    // Recibidos en meses concretos del año en curso.
+    crearIngresoRecibido($admin, Carbon::create($anio, 2, 10, 9, 0, 0));
+    crearIngresoRecibido($admin, Carbon::create($anio, 2, 20, 9, 0, 0));
+    crearIngresoRecibido($admin, Carbon::create($anio, 7, 1, 9, 0, 0));
+
+    // No recibidos: sin num_traslado.
+    InventarioGeneral::factory()->create([
+        'num_traslado' => null,
+        'analista_intervencion' => $admin->id,
+    ]);
+
+    // No recibido: viaja en un traslado aún ABIERTO.
+    crearIngresoAbierto($admin);
+
+    Sanctum::actingAs($admin);
+
+    $serie = $this->getJson('/api/dashboard?periodo=anio')->assertOk()->json('data.ingresos_por_mes');
+
+    // 1. Siempre 12 posiciones (Ene → Dic).
+    expect($serie)->toHaveCount(12);
+    expect(array_map(fn (array $mes) => $mes['label'], $serie))->toBe([
+        'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic',
+    ]);
+    expect(array_map(fn (array $mes) => $mes['mes'], $serie))->toBe(range(1, 12));
+
+    $totales = collect($serie)->keyBy('mes');
+
+    // 2. Cada activo recibido se contabiliza exactamente en su mes; el resto en 0.
+    expect($totales[2]['total'])->toBe(2);
+    expect($totales[7]['total'])->toBe(1);
+    expect(collect($serie)->whereNotIn('mes', [2, 7])->pluck('total')->all())->toBe(
+        array_fill(0, 10, 0),
+    );
+
+    // 3. El acumulado anual coincide solo con los 3 recibidos (los no recibidos no cuentan).
+    expect(collect($serie)->sum('total'))->toBe(3);
 });
